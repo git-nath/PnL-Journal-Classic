@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0e1320">
+<title>PnL Journal</title>
+<!--
+  PROTOTYPE FOR ANDROID APK CONVERSION (see CODEX_PROMPT.md)
+  - Single file, no network, no external libs. Everything runs offline.
+  - Storage layer is the `Store` object below (localStorage now). Replace with IndexedDB / SQLite in the APK.
+  - Import dedupe key = `ticket`. Notes/tags are stored separately by ticket so re-importing never erases them.
+  - Release build: no demo data; SQLite persistence and native file operations supplied by Android shell.
+-->
+<style>
+:root{
+  --bg:#0e1320;--card:#161d2e;--card2:#1c2539;--line:#26314a;--tx:#e8edf7;--mut:#8a96b0;
+  --g:#22c55e;--gbg:rgba(34,197,94,.16);--r:#ef4444;--rbg:rgba(239,68,68,.16);--acc:#6aa8ff;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+body{display:flex;justify-content:center}
+#app{width:100%;max-width:520px;min-height:100%;padding:calc(env(safe-area-inset-top) + 10px) 12px calc(env(safe-area-inset-bottom) + 76px)}
+h1{font-size:18px;margin:0}
+.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.btn{background:var(--card2);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font:inherit;cursor:pointer}
+.btn.pri{background:var(--acc);color:#07101f;border-color:var(--acc);font-weight:600}
+.btn.danger{color:var(--r)}
+.btn.sm{padding:5px 9px;font-size:12px}
+.icon{width:36px;height:36px;padding:0;display:grid;place-items:center;font-size:16px}
+.row{display:flex;gap:8px;align-items:center}
+.sp{flex:1}
+.pos{color:var(--g)}.neg{color:var(--r)}.mut{color:var(--mut)}
+
+/* summary */
+.sum{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0 10px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 6px;text-align:center}
+.stat b{display:block;font-size:14px;margin-top:2px;white-space:nowrap}
+.stat span{font-size:10.5px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.sum.big{grid-template-columns:1.4fr 1fr 1fr 1fr}
+
+/* month nav */
+.nav{display:flex;align-items:center;justify-content:space-between;margin:6px 0}
+.nav .t{font-weight:700;font-size:16px}
+
+/* calendar */
+.cal{display:grid;grid-template-columns:repeat(7,1fr) 1.15fr;gap:4px}
+.dow{font-size:10.5px;color:var(--mut);text-align:center;padding:2px 0;text-transform:uppercase}
+.cell{min-height:58px;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:4px 3px;text-align:center;position:relative;cursor:pointer;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden}
+.cell.empty{background:transparent;border-color:transparent;cursor:default}
+.cell .d{font-size:10px;color:var(--mut);text-align:left;padding-left:2px}
+.cell .p{font-size:12px;font-weight:700;letter-spacing:-.2px}
+.cell .n{font-size:9.5px;color:var(--mut)}
+.cell.win{background:var(--gbg);border-color:rgba(34,197,94,.45)}
+.cell.loss{background:var(--rbg);border-color:rgba(239,68,68,.45)}
+.cell.today .d{color:var(--acc);font-weight:700}
+.cell .dot{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--acc)}
+.cell .warn{position:absolute;top:2px;right:4px;font-size:10px;color:#f5b942}
+.cell.wk{cursor:default;background:var(--card2)}
+.cell.wk .p{font-size:11px}
+
+/* lists */
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin:10px 0}
+.card h3{margin:0 0 8px;font-size:13px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
+.trade{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:12px;padding:10px;margin:8px 0}
+.trade.win{border-left-color:var(--g)}.trade.loss{border-left-color:var(--r)}
+.trade .h{display:flex;align-items:center;gap:8px}
+.badge{font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:99px;text-transform:uppercase}
+.badge.buy{background:var(--gbg);color:var(--g)}.badge.sell{background:var(--rbg);color:var(--r)}
+.badge.cr{background:var(--card2);color:var(--mut);font-weight:600}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;margin:8px 0;font-size:12px}
+.grid div{display:flex;justify-content:space-between;border-bottom:1px dashed var(--line);padding:2px 0}
+.grid span{color:var(--mut)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.chip{border:1px solid var(--line);background:var(--card2);color:var(--mut);border-radius:99px;padding:4px 10px;font-size:12px;cursor:pointer;user-select:none}
+.chip.on{background:var(--acc);color:#07101f;border-color:var(--acc);font-weight:600}
+textarea,input[type=text],input[type=number],select{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:10px;color:var(--tx);padding:9px;font:inherit}
+textarea{min-height:64px;resize:vertical}
+label{font-size:12px;color:var(--mut);display:block;margin:8px 0 4px}
+
+/* bar rows for insights */
+.bar{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:12.5px}
+.bar .l{width:112px;flex:none}
+.bar .tr{flex:1;height:10px;background:var(--card2);border-radius:99px;overflow:hidden}
+.bar .tr i{display:block;height:100%;background:var(--r);border-radius:99px}
+.bar .v{width:78px;text-align:right;flex:none}
+
+/* tab bar */
+.tabs{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;background:rgba(14,19,32,.96);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:5}
+.tabs div{width:100%;max-width:520px;display:flex}
+.tabs button{flex:1;background:none;border:0;color:var(--mut);padding:12px 0 10px;font:inherit;font-size:12px;cursor:pointer}
+.tabs button.on{color:var(--acc);font-weight:700}
+
+/* sheet */
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;z-index:10;justify-content:center;align-items:flex-end}
+.ov.show{display:flex}
+.sheet{width:100%;max-width:520px;max-height:92vh;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:18px 18px 0 0;padding:14px 12px calc(env(safe-area-inset-bottom) + 20px)}
+.sheet .hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;position:sticky;top:-14px;background:var(--bg);padding:6px 0;z-index:2}
+.toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#0b1020;border:1px solid var(--acc);color:var(--tx);padding:10px 14px;border-radius:12px;z-index:30;display:none;max-width:90%;text-align:center}
+.empty-state{text-align:center;padding:34px 14px;color:var(--mut)}
+.drop{border:2px dashed var(--line);border-radius:14px;padding:22px;text-align:center;margin:10px 0}
+.drop.over{border-color:var(--acc);background:rgba(106,168,255,.08)}
+input[type=file]{display:none}
+.seg{display:flex;background:var(--card2);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{flex:1;background:none;border:0;color:var(--mut);padding:7px;font:inherit;font-size:12px;cursor:pointer}
+.seg button.on{background:var(--acc);color:#07101f;font-weight:700}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="top">
+    <h1>📈 PnL Journal</h1>
+    <div class="row">
+      <select id="symSel" style="width:auto;padding:6px 8px;font-size:12px"></select>
+      <label class="btn icon" for="csvIn" title="Import CSV" style="margin:0;color:var(--tx)">⬆</label>
+      <button class="btn icon" id="btnSet" title="Settings">⚙</button>
+    </div>
+  </div>
+  <input type="file" id="csvIn" accept=".csv,text/csv,text/plain">
+  <div id="view"></div>
+</div>
+
+<div class="tabs"><div>
+  <button data-tab="cal" class="on">📅<br>Calendar</button>
+  <button data-tab="trades">🧾<br>Trades</button>
+  <button data-tab="ins">📊<br>Insights</button>
+</div></div>
+
+<div class="ov" id="ov"><div class="sheet" id="sheet"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+/* ========================= STORAGE (swap this for IndexedDB/SQLite in the APK) ========================= */
+const Store = (() => {
+  const KEY='pnl_journal_v1'; const blank=()=>({trades:{},notes:{},dayNotes:{},customTags:[],settings:{offsetMin:-new Date().getTimezoneOffset(),currency:'$'}});
+  return { load(){try{if(window.Android&&Android.loadData)return Object.assign(blank(),JSON.parse(Android.loadData()||'{}'));const s=localStorage.getItem(KEY);if(s)return Object.assign(blank(),JSON.parse(s));}catch(e){}return blank();}, save(d){try{if(window.Android&&Android.saveData)Android.saveData(JSON.stringify(d));else localStorage.setItem(KEY,JSON.stringify(d));}catch(e){console.error('Could not persist journal',e);}} };
+})();let DB = Store.load();
+const save = () => Store.save(DB);
+
+/* ========================= HELPERS ========================= */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const cur = () => DB.settings.currency || '$';
+const money = n => (n<0?'-':n>0?'+':'') + cur() + Math.abs(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const plain = n => cur() + n.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const compact = n => { const a=Math.abs(n); const s = a>=10000? (a/1000).toFixed(0)+'k' : a>=1000? (a/1000).toFixed(1)+'k' : a>=100? a.toFixed(0) : a.toFixed(1); return (n<0?'-':n>0?'+':'')+s; };
+const cls = n => n>0?'pos':n<0?'neg':'mut';
+const net = t => t.profit + t.comm + t.swap;
+const shift = iso => new Date(new Date(iso+'Z').getTime() + DB.settings.offsetMin*60000);
+const dayKey = t => shift(t.close).toISOString().slice(0,10);
+const timeStr = iso => { const d = shift(iso).toISOString(); return d.slice(5,10)+' '+d.slice(11,16); };
+const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const BASE_TAGS = ['FOMO','Revenge trade','No stop loss','Oversized lot','Against trend','Early entry','Late entry','Moved SL','News spike','Overtrading','Broke my rules','Good setup, just lost'];
+const allTags = () => [...BASE_TAGS, ...DB.customTags];
+function toast(msg){ const t=$('#toast'); t.textContent=msg; t.style.display='block'; clearTimeout(toast.t); toast.t=setTimeout(()=>t.style.display='none',3800); }
+
+/* ========================= CSV IMPORT (Exness) ========================= */
+function parseCSV(text){
+  text = text.replace(/^\uFEFF/,''); const rows=[]; let row=[], f='', q=false;
+  for(let i=0;i<text.length;i++){ const c=text[i];
+    if(q){ if(c=='"'){ if(text[i+1]=='"'){f+='"';i++} else q=false } else f+=c }
+    else if(c=='"') q=true; else if(c==','){row.push(f);f=''}
+    else if(c=='\n'){row.push(f);rows.push(row);row=[];f=''} else if(c!='\r') f+=c; }
+  if(f!==''||row.length){row.push(f);rows.push(row)}
+  return rows.filter(r=>r.some(x=>x.trim()!==''));
+}
+const num = v => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+const optNum = v => { const n = parseFloat(v); return isFinite(n) ? n : null; };
+function importCSV(text){
+  const rows = parseCSV(text); if(rows.length<2){ toast('CSV looks empty'); return; }
+  const H = rows[0].map(h=>h.trim().toLowerCase()); const ix = n => H.indexOf(n);
+  if(ix('ticket')<0 || ix('profit')<0 || ix('closing_time_utc')<0){ toast('Not an Exness history CSV (needs ticket, closing_time_utc, profit)'); return; }
+  let added=0, dup=0, bad=0, addedNet=0;
+  for(const r of rows.slice(1)){
+    const g = n => ix(n)>=0 ? (r[ix(n)]||'').trim() : '';
+    const ticket = g('ticket'); if(!ticket || !g('closing_time_utc')){ bad++; continue; }
+    if(DB.trades[ticket]){ dup++; continue; }
+    const t = { ticket, open:g('opening_time_utc'), close:g('closing_time_utc'), type:g('type').toLowerCase(), lots:num(g('lots')),
+      symbol:g('symbol'), op:num(g('opening_price')), cp:num(g('closing_price')), sl:optNum(g('stop_loss')), tp:optNum(g('take_profit')),
+      comm:num(g('commission')), swap:num(g('swap')), profit:num(g('profit')), reason:g('close_reason') };
+    DB.trades[ticket]=t; added++; addedNet+=net(t);
+  }
+  save(); refreshSymbols(); render();
+  toast(`Imported: ${added} new, ${dup} already had${bad?`, ${bad} skipped`:''}${added?` (${money(addedNet)})`:''}`);
+  if(added){ const latest = Object.values(DB.trades).map(t=>t.close).sort().pop(); const d = shift(latest); VIEW.y=d.getUTCFullYear(); VIEW.m=d.getUTCMonth(); render(); }
+}
+$('#csvIn').addEventListener('change', e => { const f=e.target.files[0]; if(!f) return; const rd=new FileReader(); rd.onload=()=>importCSV(String(rd.result)); rd.readAsText(f); e.target.value=''; });
+
+/* ========================= STATE / DATA ========================= */
+const nowD = new Date();
+const VIEW = { tab:'cal', y:nowD.getFullYear(), m:nowD.getMonth(), sym:'ALL', range:'month', filter:'all' };
+const list = () => Object.values(DB.trades).filter(t => VIEW.sym==='ALL' || t.symbol===VIEW.sym);
+const inMonth = t => { const d=shift(t.close); return d.getUTCFullYear()===VIEW.y && d.getUTCMonth()===VIEW.m; };
+function stats(ts){
+  const w = ts.filter(t=>net(t)>0), l = ts.filter(t=>net(t)<0);
+  const gp = w.reduce((a,t)=>a+net(t),0), gl = l.reduce((a,t)=>a+net(t),0);
+  return { n:ts.length, net:gp+gl, wins:w.length, losses:l.length, wr: ts.length? w.length/ts.length*100:0,
+    pf: gl? gp/Math.abs(gl) : (gp?Infinity:0), avgW: w.length?gp/w.length:0, avgL: l.length?gl/l.length:0 };
+}
+function refreshSymbols(){
+  const syms = [...new Set(Object.values(DB.trades).map(t=>t.symbol))].sort();
+  const s = $('#symSel'); s.innerHTML = '<option value="ALL">All symbols</option>' + syms.map(x=>`<option ${x===VIEW.sym?'selected':''}>${esc(x)}</option>`).join('');
+  s.style.display = syms.length>1 ? '' : 'none';
+}
+$('#symSel').addEventListener('change', e => { VIEW.sym=e.target.value; render(); });
+
+/* ========================= RENDER ========================= */
+function render(){
+  document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on', b.dataset.tab===VIEW.tab));
+  const v = $('#view');
+  if(!Object.keys(DB.trades).length){ v.innerHTML = emptyHTML(); wireDrop(); return; }
+  v.innerHTML = VIEW.tab==='cal' ? calHTML() : VIEW.tab==='trades' ? tradesHTML() : insHTML();
+}
+function emptyHTML(){ return `<div class="drop" id="drop"><div style="font-size:34px">📂</div><p><b>Import your Exness history CSV</b></p>
+  <p class="mut">Export it from Exness Terminal → History → Download CSV, then tap below.<br>Run it again any day: only new trades are added, your notes stay.</p>
+  <label class="btn pri" for="csvIn" style="display:inline-block;margin-top:6px">Choose CSV file</label>
+</div>`; }
+function wireDrop(){
+  const d=$('#drop'); if(!d) return;
+  ['dragover','dragenter'].forEach(ev=>d.addEventListener(ev,e=>{e.preventDefault();d.classList.add('over')}));
+  ['dragleave','drop'].forEach(ev=>d.addEventListener(ev,e=>{e.preventDefault();d.classList.remove('over')}));
+  d.addEventListener('drop',e=>{ const f=e.dataTransfer.files[0]; if(f){ const rd=new FileReader(); rd.onload=()=>importCSV(String(rd.result)); rd.readAsText(f);} });
+}
+
+function calHTML(){
+  const ts = list(), mts = ts.filter(inMonth), S = stats(mts);
+  const byDay = {}; mts.forEach(t => (byDay[dayKey(t)] ||= []).push(t));
+  const first = (new Date(Date.UTC(VIEW.y,VIEW.m,1)).getUTCDay()+6)%7, dim = new Date(Date.UTC(VIEW.y,VIEW.m+1,0)).getUTCDate();
+  const today = shift(new Date().toISOString().slice(0,19)).toISOString().slice(0,10);
+  const dayNets = Object.values(byDay).map(a=>a.reduce((s,t)=>s+net(t),0));
+  let h = `<div class="nav"><button class="btn icon" data-nav="-1">‹</button><div class="t">${MONTHS[VIEW.m]} ${VIEW.y}</div><button class="btn icon" data-nav="1">›</button></div>
+  <div class="sum big"><div class="stat"><span>Net PnL</span><b class="${cls(S.net)}">${money(S.net)}</b></div>
+  <div class="stat"><span>Trades</span><b>${S.n}</b></div><div class="stat"><span>Win rate</span><b>${S.wr.toFixed(0)}%</b></div>
+  <div class="stat"><span>Prof. factor</span><b>${S.pf===Infinity?'∞':S.pf.toFixed(2)}</b></div></div>
+  <div class="cal">` + ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d=>`<div class="dow">${d}</div>`).join('') + `<div class="dow">Week</div>`;
+  let cells = first + dim; const weeks = Math.ceil(cells/7); let day = 1 - first;
+  for(let w=0; w<weeks; w++){
+    let wNet=0, wN=0;
+    for(let c=0;c<7;c++,day++){
+      if(day<1||day>dim){ h+='<div class="cell empty"></div>'; continue; }
+      const key = `${VIEW.y}-${String(VIEW.m+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`; const a = byDay[key];
+      if(!a){ h+=`<div class="cell ${key===today?'today':''}" data-day="${key}"><div class="d">${day}</div></div>`; continue; }
+      const dn = a.reduce((s,t)=>s+net(t),0); wNet+=dn; wN+=a.length;
+      const noted = a.some(t=>DB.notes[t.ticket] && (DB.notes[t.ticket].text||DB.notes[t.ticket].tags?.length)) || DB.dayNotes[key];
+      const unrev = a.some(t=>net(t)<0 && !(DB.notes[t.ticket] && (DB.notes[t.ticket].text||DB.notes[t.ticket].tags?.length)));
+      h+=`<div class="cell ${dn>0?'win':dn<0?'loss':''} ${key===today?'today':''}" data-day="${key}">${unrev?'<span class="warn" title="Loss without a reason">●</span>':noted?'<span class="dot"></span>':''}
+        <div class="d">${day}</div><div class="p ${cls(dn)}">${compact(dn)}</div><div class="n">${a.length} trade${a.length>1?'s':''}</div></div>`;
+    }
+    h+=`<div class="cell wk"><div class="d">W${w+1}</div><div class="p ${cls(wNet)}">${wN?compact(wNet):'–'}</div><div class="n">${wN?wN+' tr':''}</div></div>`;
+  }
+  h+='</div>';
+  h+=`<div class="sum" style="margin-top:12px"><div class="stat"><span>Green days</span><b class="pos">${dayNets.filter(x=>x>0).length}</b></div>
+  <div class="stat"><span>Red days</span><b class="neg">${dayNets.filter(x=>x<0).length}</b></div>
+  <div class="stat"><span>Best day</span><b class="pos">${dayNets.length?compact(Math.max(...dayNets)):'–'}</b></div>
+  <div class="stat"><span>Worst day</span><b class="neg">${dayNets.length?compact(Math.min(...dayNets)):'–'}</b></div></div>
+  <p class="mut" style="font-size:11.5px"><span style="color:#f5b942">●</span> = day has a loss with no reason written &nbsp; <span style="color:var(--acc)">●</span> = notes added &nbsp; Tap a day for details.</p>`;
+  return h;
+}
+
+function tradeCard(t){
+  const n = net(t), nt = DB.notes[t.ticket] || {tags:[],text:''};
+  return `<div class="trade ${n>0?'win':n<0?'loss':''}" data-ticket="${t.ticket}">
+    <div class="h"><b>${esc(t.symbol)}</b><span class="badge ${t.type}">${esc(t.type)}</span><span class="mut">${t.lots} lot</span>
+      <span class="badge cr">${esc(t.reason||'—')}</span><span class="sp"></span><b class="${cls(n)}">${money(n)}</b></div>
+    <div class="grid">
+      <div><span>Opened</span>${timeStr(t.open)}</div><div><span>Closed</span>${timeStr(t.close)}</div>
+      <div><span>Entry</span>${t.op}</div><div><span>Exit</span>${+t.cp.toFixed(3)}</div>
+      <div><span>SL</span>${t.sl??'—'}</div><div><span>TP</span>${t.tp??'—'}</div>
+      <div><span>Profit</span>${t.profit}</div><div><span>Comm / Swap</span>${t.comm} / ${t.swap}</div>
+      <div><span>Duration</span>${dur(t)}</div><div><span>Ticket</span>${t.ticket}</div></div>
+    <div class="chips">${allTags().map(g=>`<span class="chip ${nt.tags?.includes(g)?'on':''}" data-tag="${esc(g)}">${esc(g)}</span>`).join('')}<span class="chip" data-addtag="1">+ tag</span></div>
+    <textarea data-note placeholder="${n<0?'Why did I lose this trade? What will I do differently?':'Notes on this trade…'}">${esc(nt.text||'')}</textarea></div>`;
+}
+function dur(t){ const s=(new Date(t.close+'Z')-new Date(t.open+'Z'))/1000; if(s<60) return Math.round(s)+'s'; if(s<3600) return Math.round(s/60)+'m'; if(s<86400) return (s/3600).toFixed(1)+'h'; return (s/86400).toFixed(1)+'d'; }
+
+function openDay(key){
+  const ts = list().filter(t=>dayKey(t)===key).sort((a,b)=>a.close<b.close?-1:1); const S = stats(ts);
+  $('#sheet').innerHTML = `<div class="hd"><div><b style="font-size:16px">${new Date(key+'T00:00:00Z').toUTCString().slice(0,16)}</b></div><button class="btn sm" data-close>Close</button></div>
+  <div class="sum" style="grid-template-columns:repeat(4,1fr)"><div class="stat"><span>Net</span><b class="${cls(S.net)}">${money(S.net)}</b></div>
+  <div class="stat"><span>Trades</span><b>${S.n}</b></div><div class="stat"><span>Wins</span><b class="pos">${S.wins}</b></div><div class="stat"><span>Losses</span><b class="neg">${S.losses}</b></div></div>
+  <label>Day journal (mood, plan, lesson…)</label><textarea data-daynote="${key}" placeholder="How was today overall?">${esc(DB.dayNotes[key]||'')}</textarea>
+  ${ts.length? ts.map(tradeCard).join('') : '<div class="empty-state">No trades this day</div>'}`;
+  $('#ov').classList.add('show');
+}
+function closeSheet(){ $('#ov').classList.remove('show'); render(); }
+
+function tradesHTML(){
+  const all = list().filter(inMonth).sort((a,b)=>a.close<b.close?1:-1);
+  const hasNote = t => DB.notes[t.ticket] && (DB.notes[t.ticket].text || DB.notes[t.ticket].tags?.length);
+  const f = VIEW.filter; const ts = all.filter(t => f==='all' || (f==='loss'&&net(t)<0) || (f==='unrev'&&net(t)<0&&!hasNote(t)) || (f==='win'&&net(t)>0));
+  return `<div class="nav"><button class="btn icon" data-nav="-1">‹</button><div class="t">${MONTHS[VIEW.m]} ${VIEW.y}</div><button class="btn icon" data-nav="1">›</button></div>
+  <div class="seg" style="margin-bottom:8px">${[['all','All'],['win','Wins'],['loss','Losses'],['unrev','Unreviewed losses']].map(([k,l])=>`<button data-filter="${k}" class="${f===k?'on':''}">${l}</button>`).join('')}</div>
+  <p class="mut">${ts.length} trade(s)</p>${ts.map(t=>`<div class="mut" style="margin-top:10px;font-size:11px">${dayKey(t)}</div>`+tradeCard(t)).join('') || '<div class="empty-state">Nothing here 🎉</div>'}`;
+}
+
+function insHTML(){
+  const ts = list().filter(t => VIEW.range==='all' || inMonth(t)); const S = stats(ts);
+  const lossT = ts.filter(t=>net(t)<0);
+  const tagAgg = {}; let untagged = {n:0,sum:0};
+  lossT.forEach(t=>{ const g = DB.notes[t.ticket]?.tags||[]; if(!g.length){untagged.n++;untagged.sum+=net(t);} g.forEach(k=>{ (tagAgg[k] ||= {n:0,sum:0}); tagAgg[k].n++; tagAgg[k].sum+=net(t); }); });
+  const rows = Object.entries(tagAgg).sort((a,b)=>a[1].sum-b[1].sum); const maxL = Math.max(1,...rows.map(r=>Math.abs(r[1].sum)), Math.abs(untagged.sum));
+  const bar = (l,o,col) => `<div class="bar"><div class="l">${esc(l)} <span class="mut">×${o.n}</span></div><div class="tr"><i style="width:${Math.abs(o.sum)/maxL*100}%;${col?'background:'+col:''}"></i></div><div class="v neg">${money(o.sum)}</div></div>`;
+  const grp = fn => { const m={}; ts.forEach(t=>{ const k=fn(t); (m[k] ||= {n:0,sum:0}).n++; m[k].sum+=net(t); }); return Object.entries(m).sort((a,b)=>b[1].sum-a[1].sum); };
+  const line = ([k,o]) => `<div class="row" style="padding:4px 0;border-bottom:1px dashed var(--line)"><span>${esc(k)}</span><span class="mut">×${o.n}</span><span class="sp"></span><b class="${cls(o.sum)}">${money(o.sum)}</b></div>`;
+  const hours = grp(t=>String(shift(t.open).getUTCHours()).padStart(2,'0')+':00').sort((a,b)=>a[0]<b[0]?-1:1);
+  return `<div class="nav"><button class="btn icon" data-nav="-1">‹</button><div class="t">${VIEW.range==='all'?'All time':MONTHS[VIEW.m]+' '+VIEW.y}</div><button class="btn icon" data-nav="1">›</button></div>
+  <div class="seg" style="margin-bottom:8px"><button data-range="month" class="${VIEW.range==='month'?'on':''}">This month</button><button data-range="all" class="${VIEW.range==='all'?'on':''}">All time</button></div>
+  <div class="sum"><div class="stat"><span>Net</span><b class="${cls(S.net)}">${money(S.net)}</b></div><div class="stat"><span>Win rate</span><b>${S.wr.toFixed(0)}%</b></div>
+  <div class="stat"><span>Avg win</span><b class="pos">${compact(S.avgW)}</b></div><div class="stat"><span>Avg loss</span><b class="neg">${compact(S.avgL)}</b></div></div>
+  <div class="card"><h3>Why I lose (by tag)</h3>${rows.map(([k,o])=>bar(k,o)).join('') || '<span class="mut">Tag your losing trades to see patterns here.</span>'}
+    ${untagged.n?bar('No reason yet',untagged,'#6b7694'):''}</div>
+  <div class="card"><h3>By symbol</h3>${grp(t=>t.symbol).map(line).join('')||'–'}</div>
+  <div class="card"><h3>By close reason</h3>${grp(t=>({sl:'Stop loss',tp:'Take profit',user:'Closed manually',so:'Stop out'}[t.reason]||t.reason||'—')).map(line).join('')||'–'}</div>
+  <div class="card"><h3>By entry hour (your time)</h3>${hours.map(line).join('')||'–'}</div>
+  <div class="card"><h3>By side</h3>${grp(t=>t.type).map(line).join('')||'–'}</div>`;
+}
+
+/* ========================= SETTINGS ========================= */
+function openSettings(){
+  const off = DB.settings.offsetMin/60;
+  $('#sheet').innerHTML = `<div class="hd"><b style="font-size:16px">Settings</b><button class="btn sm" data-close>Close</button></div>
+  <label>Timezone offset from UTC (hours) — decides which day a trade belongs to</label><input type="number" step="0.5" id="setOff" value="${off}">
+  <label>Currency label (use "USC" if you trade a Cent account)</label><input type="text" id="setCur" value="${esc(cur())}">
+  <div class="card"><h3>Data</h3><p class="mut">${Object.keys(DB.trades).length} trades stored on this device.</p>
+  <div class="row" style="flex-wrap:wrap"><button class="btn" id="bkExp">Export backup (.json)</button><button class="btn" id="calExp">Export current calendar (.html)</button>
+  <label class="btn" for="bkIn" style="margin:0;color:var(--tx)">Restore backup</label><input type="file" id="bkIn" accept=".json,application/json">
+<button class="btn danger" id="wipe">Delete everything</button></div></div>`;
+  $('#ov').classList.add('show');
+  $('#setOff').oninput = e => { DB.settings.offsetMin = Math.round((parseFloat(e.target.value)||0)*60); save(); };
+  $('#setCur').oninput = e => { DB.settings.currency = e.target.value || '$'; save(); };
+  $('#bkExp').onclick = () => { if(window.Android&&Android.exportFile)Android.exportFile(JSON.stringify(DB),'application/json','pnl-journal-backup.json'); else {const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(DB)],{type:'application/json'}));a.download='pnl-journal-backup.json';a.click();} };  $('#calExp').onclick = () => { const title=MONTHS[VIEW.m]+' '+VIEW.y; const css=document.querySelector('style').textContent; const body=calHTML(); const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PnL Journal — '+esc(title)+'</title><style>'+css+'body{height:auto;display:block;padding:18px}#app{margin:auto;max-width:900px;padding:0}.tabs,.ov,.toast{display:none!important}</style></head><body><div id="app"><header class="top"><h1>📈 PnL Journal — '+esc(title)+'</h1><span class="mut">'+esc(VIEW.sym==='ALL'?'All symbols':VIEW.sym)+'</span></header>'+body+'</div></body></html>'; const name='pnl-calendar-'+VIEW.y+'-'+String(VIEW.m+1).padStart(2,'0')+'.html'; if(window.Android&&Android.exportFile)Android.exportFile(html,'text/html',name); else {const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([html],{type:'text/html'}));a.download=name;a.click();} };  $('#bkIn').onchange = e => { const f=e.target.files[0]; if(!f) return; const rd=new FileReader(); rd.onload=()=>{ try{ DB=Object.assign({trades:{},notes:{},dayNotes:{},customTags:[],settings:DB.settings}, JSON.parse(rd.result)); save(); refreshSymbols(); closeSheet(); toast('Backup restored'); }catch(x){ toast('Invalid backup file'); } }; rd.readAsText(f); };
+  $('#wipe').onclick = () => { if(confirm('Delete ALL trades and notes from this device?')){ DB.trades={}; DB.notes={}; DB.dayNotes={}; save(); refreshSymbols(); closeSheet(); } };
+}
+$('#btnSet').onclick = openSettings;
+
+/* ========================= EVENTS ========================= */
+document.addEventListener('click', e => {
+  const t = e.target;
+  if(t.closest('[data-close]') || t===$('#ov')) return closeSheet();
+  const tabB = t.closest('.tabs button'); if(tabB){ VIEW.tab=tabB.dataset.tab; return render(); }
+  const nav = t.closest('[data-nav]'); if(nav){ VIEW.m += +nav.dataset.nav; if(VIEW.m<0){VIEW.m=11;VIEW.y--} if(VIEW.m>11){VIEW.m=0;VIEW.y++} return render(); }
+  const fl = t.closest('[data-filter]'); if(fl){ VIEW.filter=fl.dataset.filter; return render(); }
+  const rg = t.closest('[data-range]'); if(rg){ VIEW.range=rg.dataset.range; return render(); }
+  const cell = t.closest('.cell[data-day]'); if(cell && cell.classList.contains('empty')===false && !cell.classList.contains('wk')){ return openDay(cell.dataset.day); }
+  const chip = t.closest('.chip');
+  if(chip){
+    const card = chip.closest('[data-ticket]'); if(!card) return; const id = card.dataset.ticket;
+    if(chip.dataset.addtag){ const n=(prompt('New tag name')||'').trim(); if(n && !allTags().includes(n)){ DB.customTags.push(n); save(); const nt=(DB.notes[id] ||= {tags:[],text:''}); nt.tags.push(n); save(); card.outerHTML = tradeCard(DB.trades[id]); } return; }
+    const nt = (DB.notes[id] ||= {tags:[],text:''}); nt.tags ||= []; const g = chip.dataset.tag; const i = nt.tags.indexOf(g);
+    i>=0 ? nt.tags.splice(i,1) : nt.tags.push(g); chip.classList.toggle('on'); save();
+  }
+});
+document.addEventListener('input', e => {
+  const ta = e.target;
+  if(ta.matches('[data-note]')){ const id = ta.closest('[data-ticket]').dataset.ticket; (DB.notes[id] ||= {tags:[],text:''}).text = ta.value; save(); }
+  if(ta.matches('[data-daynote]')){ DB.dayNotes[ta.dataset.daynote] = ta.value; save(); }
+});
+
+refreshSymbols(); render();
+</script>
+</body>
+</html>
+
+
+
